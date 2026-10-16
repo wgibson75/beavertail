@@ -197,28 +197,44 @@ extension LogViewModel {
         let activeRules = activeHighlightRules
         guard !activeRules.isEmpty else { return }
 
-        if openTabs[tabIndex].highlightMatches.isEmpty && openTabs[tabIndex].content?.count ?? 0 > 0 {
+        // First append after an empty highlight scan (e.g. the log had no lines when
+        // the initial scan ran): seed the per-rule arrays aligned to the current
+        // active-rule order.
+        if openTabs[tabIndex].highlightMatches.isEmpty && (openTabs[tabIndex].content?.count ?? 0) > 0 {
             openTabs[tabIndex].highlightMatches = [[Int]](repeating: [], count: activeRules.count)
             openTabs[tabIndex].activeRuleIDs = activeRules.map { $0.id }
         }
 
-        guard openTabs[tabIndex].highlightMatches.count == activeRules.count else { return }
+        // Append each rule's new matches into the slot the RENDERER reads for that
+        // rule — keyed by rule ID via `activeRuleIDs`, NOT by the rule's position in
+        // `activeHighlightRules`. Those two orders can diverge (e.g. after a cached
+        // rescan), and a positional append would then colour new tailed lines with
+        // the wrong filter — or miss a filter entirely — until the filter was toggled
+        // off/on to force a full (order-independent) rescan. The renderer, minimap
+        // and timeline all resolve matches by ID, so the incremental append must too.
+        let activeRuleIDs = openTabs[tabIndex].activeRuleIDs
+        guard !activeRuleIDs.isEmpty else { return }
 
-        var incrementalMatchesForRules = [[Int]](repeating: [], count: activeRules.count)
+        for rule in activeRules {
+            // Skip rules that aren't in the scanned set yet (a pending/in-flight full
+            // rescan will cover them) or whose pattern no longer compiles.
+            guard let slot = activeRuleIDs.firstIndex(of: rule.id),
+                  slot < openTabs[tabIndex].highlightMatches.count,
+                  let regex = rule.compiledRegex
+            else { continue }
 
-        for (idx, rule) in activeRules.enumerated() {
-            guard let regex = rule.compiledRegex else { continue }
+            var newMatches: [Int] = []
             for (offset, line) in newLines.enumerated() {
                 let range = NSRange(location: 0, length: line.utf16.count)
                 if regex.firstMatch(in: line, options: [], range: range) != nil {
-                    incrementalMatchesForRules[idx].append(originalStartIndex + offset)
+                    // Indices are strictly ascending and larger than any existing
+                    // match, so appending keeps each slot sorted for the renderer's
+                    // binary search.
+                    newMatches.append(originalStartIndex + offset)
                 }
             }
-        }
-
-        for idx in 0..<activeRules.count {
-            if !incrementalMatchesForRules[idx].isEmpty {
-                openTabs[tabIndex].highlightMatches[idx].append(contentsOf: incrementalMatchesForRules[idx])
+            if !newMatches.isEmpty {
+                openTabs[tabIndex].highlightMatches[slot].append(contentsOf: newMatches)
             }
         }
     }
