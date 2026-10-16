@@ -40,11 +40,7 @@ extension LogViewModel {
                     // Re-read the file completely via the standard lazy load (which resets
                     // content on a background task properly) and bail this obsolete stream.
                     await MainActor.run { [weak self] in
-                        guard let self = self else { return }
-                        if let idx = self.openTabs.firstIndex(where: { $0.id == tabID }) {
-                            self.openTabs[idx].content = nil
-                            self.triggerLazyLoadForTab(id: tabID)
-                        }
+                        self?.handleLiveTailReset(tabID: tabID)
                     }
                     return
 
@@ -76,6 +72,29 @@ extension LogViewModel {
         generateMinimapData(for: tabID)
         generateTimelineData(for: tabID)
         objectWillChange.send()
+    }
+
+    /// Applies a live-tail *reset* (the followed file was rotated, truncated, or
+    /// deleted and recreated) to the tab, then re-reads it from scratch via the
+    /// standard lazy load.
+    ///
+    /// Crucially this discards the highlight scan cache — `fullyScannedRuleIDsByTab`
+    /// plus the per-rule match arrays and their signatures. Without that, the reload's
+    /// `generateHighlightData` matches each rule's unchanged signature against the
+    /// *previous* file's cached matches and skips the rescan entirely, so the
+    /// recreated file is left with stale (or missing) highlight indices until the
+    /// user toggles a filter to force a full rescan.
+    func handleLiveTailReset(tabID: UUID) {
+        guard let idx = openTabs.firstIndex(where: { $0.id == tabID }) else { return }
+        openTabs[idx].content = nil
+        openTabs[idx].filteredIndices = []
+        openTabs[idx].highlightMatches = []
+        openTabs[idx].timelineMatches = []
+        openTabs[idx].activeRuleIDs = []
+        openTabs[idx].activeRuleSignatures = []
+        openTabs[idx].timelineActiveRuleIDs = []
+        fullyScannedRuleIDsByTab[tabID] = []
+        triggerLazyLoadForTab(id: tabID)
     }
 
     /// Appends newly-tailed lines to the tab's content and updates the derived

@@ -1082,6 +1082,28 @@ class LogViewModel: ObservableObject {
         }
     }
 
+    /// Merges one rule's progressive scan result (`partial`) with its existing match
+    /// array, preserving any live-tail-appended matches that a non-final emit doesn't
+    /// yet cover.
+    ///
+    /// The highlight scan emits indexed-line matches progressively; each non-final
+    /// emit carries only the indexed lines scanned so far (all at indices below
+    /// `liveTailBaseline`). Matches at or above the baseline were added by concurrent
+    /// live-tailing after the scan began, so they must survive each interim emit — a
+    /// plain overwrite would wipe the newest lines' highlights until the scan's final
+    /// emit (which re-includes the appended lines itself). Returning `partial` verbatim
+    /// on the final emit avoids double-counting those appends.
+    static func mergeScanPartialWithLiveTail(
+        partial: [Int], existing: [Int], liveTailBaseline: Int, isFinal: Bool
+    ) -> [Int] {
+        if isFinal { return partial }
+        let appendedTail = existing.filter { $0 >= liveTailBaseline }
+        // `partial` is sorted ascending and bounded below `liveTailBaseline`;
+        // `appendedTail` is sorted ascending and at/above it, so concatenation stays
+        // sorted for the renderer's binary search.
+        return appendedTail.isEmpty ? partial : partial + appendedTail
+    }
+
     func generateHighlightData(for tabID: UUID) {
         highlightTasks[tabID]?.cancel()
         highlightTokens[tabID]?.cancel()
@@ -1187,6 +1209,15 @@ class LogViewModel: ObservableObject {
         // user-interactive QoS, so scrolling/rendering stays responsive meanwhile.
         let highlightToken = ScanCancellationToken()
         highlightTokens[tabID] = highlightToken
+        // Indexed line count at scan start. Matches at indices below this come from
+        // the file's indexed lines (what this scan recomputes); matches at or above it
+        // can only have been added by concurrent live-tailing after the scan began.
+        // The scan's progressive (non-final) emits cover the indexed lines only, so we
+        // must preserve those live-tail appends across each emit — otherwise a
+        // reset-triggered rescan running alongside Follow repeatedly wipes the newest
+        // lines' highlights until it finishes (very visible when the app is in the
+        // background and the scan is QoS-throttled).
+        let liveTailBaseline = content.indexedCount
         highlightTasks[tabID] = Task.detached(priority: .userInitiated) { [weak self] in
             content.extractAllMatches(matchers: runMatchers, cancellation: highlightToken) { partialMatches, isFinal in
                 if highlightToken.isCancelled { return }
@@ -1196,9 +1227,14 @@ class LogViewModel: ObservableObject {
                     var currentCache = self.openTabs[i].highlightMatches
                     guard currentCache.count == newRuleIDs.count else { return }
 
-                    // Apply the (cheap, copy-on-write) per-rule match updates first.
+                    // Apply the (cheap, copy-on-write) per-rule match updates first,
+                    // preserving any live-tail appends not yet covered by the scan.
                     for (runIdx, partial) in partialMatches.enumerated() {
-                        currentCache[matchersToRun[runIdx].globalIndex] = partial
+                        let slot = matchersToRun[runIdx].globalIndex
+                        currentCache[slot] = Self.mergeScanPartialWithLiveTail(
+                            partial: partial, existing: currentCache[slot],
+                            liveTailBaseline: liveTailBaseline, isFinal: isFinal
+                        )
                     }
                     self.openTabs[i].highlightMatches = currentCache
 
