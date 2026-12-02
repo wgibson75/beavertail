@@ -550,6 +550,7 @@ class LogViewModel: ObservableObject {
     func loadNewTab(from url: URL, isRecent: Bool = false) {
         if let existingTab = openTabs.first(where: { $0.fileURL == url }) {
             selectedTabID = existingTab.id
+            tabToRevealID = existingTab.id
             return
         }
 
@@ -567,6 +568,9 @@ class LogViewModel: ObservableObject {
 
         openTabs.append(placeholderTab)
         selectedTabID = targetTabID
+        // Ask the tab strip to scroll the new (right-most) tab into view; once the
+        // strip overflows, a newly-opened/dropped tab would otherwise sit off-screen.
+        tabToRevealID = targetTabID
 
         addToRecentFiles(url)
 

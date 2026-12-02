@@ -135,18 +135,37 @@ extension ContentView {
     }
 
     /// Horizontally scrolls the tab strip so the tab to reveal (a pending
-    /// restore target, else the current selection) is brought into view. Deferred
-    /// to the next run-loop tick so the strip has been laid out before scrolling.
+    /// restore/open target, else the current selection) is brought into view.
+    ///
+    /// The scroll is deferred to the next run-loop tick so the strip has been laid
+    /// out, and then repeated once more shortly afterwards: when a tab has just been
+    /// appended (e.g. a dropped log file) the `ScrollView` may not yet have measured
+    /// the new chip / grown its content width on the first tick, so a single
+    /// `scrollTo` would land on the stale layout and leave the new tab off-screen.
     func revealSelectedTab(using proxy: ScrollViewProxy, animated: Bool) {
         guard let id = viewModel.tabToRevealID ?? viewModel.selectedTabID else { return }
+        let anchor = Self.tabRevealAnchor(for: id, in: viewModel.openTabs.map(\.id))
         DispatchQueue.main.async {
             if animated {
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(id, anchor: .center)
+                    proxy.scrollTo(id, anchor: anchor)
                 }
             } else {
-                proxy.scrollTo(id, anchor: .center)
+                proxy.scrollTo(id, anchor: anchor)
             }
         }
+        // Settle pass after the layout (and any animation) has completed. A no-op
+        // visually if the first pass already brought the tab into view.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            proxy.scrollTo(id, anchor: anchor)
+        }
+    }
+
+    /// Where in the tab strip a revealed tab should be positioned. The right-most
+    /// tab (e.g. a newly opened / dropped log, which is always appended) is pinned
+    /// to the trailing edge so it's shown on the right-hand side of the strip; any
+    /// other tab is centred.
+    static func tabRevealAnchor(for id: UUID, in tabIDs: [UUID]) -> UnitPoint {
+        tabIDs.last == id ? .trailing : .center
     }
 }
